@@ -168,31 +168,52 @@ function Invoke-DomainPostureAudit {
         $tlsOk = $false
     }
 
-    # 2. Single Passive HTTPS Header Fetch via HttpWebRequest (supports 4xx/3xx cleanly without throwing fatal)
+    # 2. Safe Anti-SSRF Redirect Loop (max 5 hops, validates every redirect target IP!)
     $headersMap = @{}
     $httpStatus = 0
-    $req = [System.Net.HttpWebRequest]::Create("https://$hostName/")
-    $req.Method = "GET"
-    $req.Timeout = 8000
-    $req.AllowAutoRedirect = $true
-    $req.UserAgent = "ASTRA-SecPulse-PowerShell/1.0 (+Passive-Posture)"
-    try {
-        $resp = [System.Net.HttpWebResponse]$req.GetResponse()
-        $httpStatus = [int]$resp.StatusCode
-        foreach ($k in $resp.Headers.AllKeys) {
-            $headersMap[$k.ToLower()] = $resp.Headers[$k]
+    $currentUrl = "https://$hostName/"
+    for ($hop = 0; $hop -le 5; $hop++) {
+        $curUri = [System.Uri]$currentUrl
+        if ($curUri.Scheme -notin @("https", "http")) {
+            throw "Anti-SSRF: Skema redirect tidak diizinkan ($($curUri.Scheme))."
         }
-        $resp.Close()
-    } catch [System.Net.WebException] {
-        if ($_.Exception.Response) {
-            $errResp = [System.Net.HttpWebResponse]$_.Exception.Response
-            $httpStatus = [int]$errResp.StatusCode
-            foreach ($k in $errResp.Headers.AllKeys) {
-                $headersMap[$k.ToLower()] = $errResp.Headers[$k]
+        [void](Resolve-SafePublicDomain -RawDomain $curUri.Host)
+
+        $req = [System.Net.HttpWebRequest]::Create($currentUrl)
+        $req.Method = "GET"
+        $req.Timeout = 8000
+        $req.AllowAutoRedirect = $false
+        $req.UserAgent = "ASTRA-SecPulse-PowerShell/1.1 (+Passive-Posture)"
+        try {
+            $resp = [System.Net.HttpWebResponse]$req.GetResponse()
+            $httpStatus = [int]$resp.StatusCode
+            $headersMap = @{}
+            foreach ($k in $resp.Headers.AllKeys) { $headersMap[$k.ToLower()] = $resp.Headers[$k] }
+            $loc = $resp.Headers["Location"]
+            $resp.Close()
+            if ($httpStatus -in @(301, 302, 303, 307, 308) -and $loc) {
+                $nextUri = New-Object System.Uri($curUri, $loc)
+                $currentUrl = $nextUri.AbsoluteUri
+                continue
             }
-            $errResp.Close()
-        } else {
-            throw "Gagal membaca header HTTPS dari ${hostName}: $($_.Exception.Message)"
+            break
+        } catch [System.Net.WebException] {
+            if ($_.Exception.Response) {
+                $errResp = [System.Net.HttpWebResponse]$_.Exception.Response
+                $httpStatus = [int]$errResp.StatusCode
+                $headersMap = @{}
+                foreach ($k in $errResp.Headers.AllKeys) { $headersMap[$k.ToLower()] = $errResp.Headers[$k] }
+                $loc = $errResp.Headers["Location"]
+                $errResp.Close()
+                if ($httpStatus -in @(301, 302, 303, 307, 308) -and $loc) {
+                    $nextUri = New-Object System.Uri($curUri, $loc)
+                    $currentUrl = $nextUri.AbsoluteUri
+                    continue
+                }
+                break
+            } else {
+                throw "Gagal membaca header HTTPS dari ${hostName}: $($_.Exception.Message)"
+            }
         }
     }
 

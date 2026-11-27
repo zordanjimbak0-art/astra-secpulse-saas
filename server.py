@@ -1,15 +1,19 @@
 """
-ASTRA SecPulse SaaS v1.0 - Production HTTP Server & SQLite Vault
+ASTRA SecPulse SaaS v1.1 - Production HTTP Server, Per-IP Rate Limiter & SQLite Vault
 Port: 47950 | Memory Footprint: <20 MB RAM | 0 MB VRAM
 """
 from __future__ import annotations
 
+import collections
 import datetime
+import hmac
 import json
 import mimetypes
 import os
 import sqlite3
 import sys
+import threading
+import time
 import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse
@@ -17,6 +21,26 @@ from urllib.parse import urlparse
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 PUBLIC_DIR = os.path.join(BASE_DIR, "public")
 DB_PATH = os.path.join(BASE_DIR, "secpulse.db")
+API_KEY_REQUIRED = os.environ.get("SECPULSE_API_KEY", "").strip()
+RATE_LIMIT_MAX_REQ = int(os.environ.get("SECPULSE_RATE_LIMIT", "20"))
+RATE_LIMIT_WINDOW_SEC = 60.0
+
+_rate_lock = threading.Lock()
+_ip_hits: dict[str, collections.deque[float]] = {}
+
+
+def check_rate_limit(client_ip: str) -> tuple[bool, int]:
+    """Thread-safe sliding-window per-IP rate limiter."""
+    now = time.monotonic()
+    with _rate_lock:
+        dq = _ip_hits.setdefault(client_ip, collections.deque())
+        while dq and (now - dq[0]) > RATE_LIMIT_WINDOW_SEC:
+            dq.popleft()
+        if len(dq) >= RATE_LIMIT_MAX_REQ:
+            retry_after = max(1, int(RATE_LIMIT_WINDOW_SEC - (now - dq[0])))
+            return False, retry_after
+        dq.append(now)
+        return True, 0
 
 if BASE_DIR not in sys.path:
     sys.path.insert(0, BASE_DIR)
@@ -142,6 +166,31 @@ class SecPulseHandler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:
         route = urlparse(self.path).path
+        client_ip = self.client_address[0] if self.client_address else "unknown"
+
+        # 1. Optional API Key Guard (active when SECPULSE_API_KEY env var is set in cloud production)
+        if API_KEY_REQUIRED:
+            supplied_key = (self.headers.get("X-API-Key") or "").strip()
+            if not hmac.compare_digest(supplied_key, API_KEY_REQUIRED):
+                self._send_json(401, {"ok": False, "error": "Unauthorized: Valid X-API-Key header required."})
+                return
+
+        # 2. Per-IP Sliding Window Rate Limiter
+        allowed, retry_sec = check_rate_limit(client_ip)
+        if not allowed:
+            body = json.dumps(
+                {"ok": False, "error": f"Rate limit terlampaui ({RATE_LIMIT_MAX_REQ} req/menit). Coba lagi dalam {retry_sec} detik."},
+                ensure_ascii=False,
+            ).encode("utf-8")
+            self.send_response(429)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Retry-After", str(retry_sec))
+            self.send_header("Content-Length", str(len(body)))
+            self._send_security_headers()
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
         try:
             payload = self._read_json_body()
             if route == "/api/audit-domain":

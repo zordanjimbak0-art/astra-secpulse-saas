@@ -102,6 +102,30 @@ def _inspect_tls(host: str) -> dict[str, Any]:
         return {"ok": False, "error": str(exc), "protocol": "FAILED", "cipher": "-", "issuer": "-", "days_remaining": 0}
 
 
+class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Anti-SSRF Redirect Handler: validates every 30x redirect hop against private/loopback IPs."""
+
+    def __init__(self, max_hops: int = 5) -> None:
+        super().__init__()
+        self.hops = 0
+        self.max_hops = max_hops
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        self.hops += 1
+        if self.hops > self.max_hops:
+            raise urllib.error.HTTPError(newurl, code, "Terlalu banyak HTTP redirect (maksimum 5 hop).", headers, fp)
+        parsed = urllib.parse.urlparse(newurl)
+        if parsed.scheme not in ("https", "http"):
+            raise ValueError(f"Proteksi Anti-SSRF menolak skema redirect tidak aman: '{parsed.scheme}'")
+        normalize_and_validate_domain(parsed.hostname or "")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _safe_open(req: urllib.request.Request, timeout: float = 8.0):
+    opener = urllib.request.build_opener(_SafeRedirectHandler(max_hops=5))
+    return opener.open(req, timeout=timeout)
+
+
 def audit_domain_posture(raw_domain: str, authorized: bool) -> dict[str, Any]:
     """Run strictly passive 10-point defensive security posture grading on a public domain."""
     if not authorized:
@@ -120,12 +144,12 @@ def audit_domain_posture(raw_domain: str, authorized: bool) -> dict[str, Any]:
         final_url,
         method="GET",
         headers={
-            "User-Agent": "ASTRA-SecPulse-PostureAuditor/1.0 (+Passive-Header-Compliance)",
+            "User-Agent": "ASTRA-SecPulse-PostureAuditor/1.1 (+Passive-Header-Compliance)",
             "Accept": "text/html,application/xhtml+xml,*/*;q=0.8",
         },
     )
     try:
-        with urllib.request.urlopen(req, timeout=8) as resp:
+        with _safe_open(req, timeout=8) as resp:
             http_status = resp.status
             final_url = resp.url
             for k, v in resp.headers.items():
@@ -142,6 +166,8 @@ def audit_domain_posture(raw_domain: str, authorized: bool) -> dict[str, Any]:
                 set_cookies.append(v)
             else:
                 headers_map[kl] = v
+    except ValueError:
+        raise
     except Exception as exc:
         raise ValueError(f"Gagal membaca header HTTPS dari {host}: {exc}") from exc
 
@@ -151,9 +177,9 @@ def audit_domain_posture(raw_domain: str, authorized: bool) -> dict[str, Any]:
         sec_req = urllib.request.Request(
             f"https://{host}/.well-known/security.txt",
             method="GET",
-            headers={"User-Agent": "ASTRA-SecPulse-PostureAuditor/1.0"},
+            headers={"User-Agent": "ASTRA-SecPulse-PostureAuditor/1.1"},
         )
-        with urllib.request.urlopen(sec_req, timeout=4) as sresp:
+        with _safe_open(sec_req, timeout=4) as sresp:
             body_preview = sresp.read(1024).decode("utf-8", errors="replace")
             if sresp.status == 200 and "contact:" in body_preview.lower():
                 has_security_txt = True
