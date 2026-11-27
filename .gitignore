@@ -1,0 +1,14 @@
+# Local runtime databases & audit logs
+*.db
+*.sqlite
+*.sqlite3
+secpulse_ps_history.json
+*laporan*.md
+*.log
+
+# Python cache & environments
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env

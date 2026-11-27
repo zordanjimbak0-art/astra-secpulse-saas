@@ -1,0 +1,219 @@
+"""
+ASTRA SecPulse SaaS v1.0 - Production HTTP Server & SQLite Vault
+Port: 47950 | Memory Footprint: <20 MB RAM | 0 MB VRAM
+"""
+from __future__ import annotations
+
+import datetime
+import json
+import mimetypes
+import os
+import sqlite3
+import sys
+import traceback
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+PUBLIC_DIR = os.path.join(BASE_DIR, "public")
+DB_PATH = os.path.join(BASE_DIR, "secpulse.db")
+
+if BASE_DIR not in sys.path:
+    sys.path.insert(0, BASE_DIR)
+
+from auditor_service import (  # noqa: E402
+    audit_domain_posture,
+    calculate_cvss31,
+    evaluate_triage_gate,
+    lint_static_code,
+)
+
+
+def init_db() -> None:
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS audit_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                audit_type TEXT NOT NULL,
+                target TEXT NOT NULL,
+                score_or_severity TEXT NOT NULL,
+                summary TEXT NOT NULL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+
+
+def save_history(audit_type: str, target: str, score_or_sev: str, summary: str, payload: dict) -> int:
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.execute(
+            "INSERT INTO audit_history (audit_type, target, score_or_severity, summary, payload_json, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (audit_type, target, score_or_sev, summary, json.dumps(payload, ensure_ascii=False), now_str),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+
+def list_history(limit: int = 30) -> list[dict]:
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, audit_type, target, score_or_severity, summary, created_at FROM audit_history ORDER BY id DESC LIMIT ?",
+            (limit,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+class SecPulseHandler(BaseHTTPRequestHandler):
+    server_version = "SecPulseSaaS"
+    sys_version = ""
+
+    def log_message(self, fmt: str, *args) -> None:
+        sys.stdout.write(f"[SecPulse] {self.address_string()} - {fmt % args}\n")
+
+    def _send_security_headers(self) -> None:
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "strict-origin-when-cross-origin")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header(
+            "Content-Security-Policy",
+            "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none';",
+        )
+
+    def _send_json(self, status: int, data: dict) -> None:
+        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_json_body(self) -> dict:
+        length = int(self.headers.get("Content-Length", "0"))
+        if length <= 0 or length > 2_000_000:
+            return {}
+        raw = self.rfile.read(length)
+        return json.loads(raw.decode("utf-8", errors="replace"))
+
+    def do_GET(self) -> None:
+        parsed = urlparse(self.path)
+        route = parsed.path
+
+        if route == "/api/health":
+            self._send_json(200, {"ok": True, "service": "ASTRA SecPulse SaaS v1.0", "history_count": len(list_history(100))})
+            return
+
+        if route == "/api/history":
+            self._send_json(200, {"ok": True, "items": list_history(40)})
+            return
+
+        if route == "/.well-known/security.txt":
+            txt = b"Contact: mailto:security@secpulse.local\nPreferred-Languages: id, en\n"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain; charset=utf-8")
+            self.send_header("Content-Length", str(len(txt)))
+            self._send_security_headers()
+            self.end_headers()
+            self.wfile.write(txt)
+            return
+
+        # Serve static SPA files safely (prevent path traversal)
+        rel = "index.html" if route in ("/", "") else route.lstrip("/")
+        full_path = os.path.normpath(os.path.join(PUBLIC_DIR, rel))
+        if not full_path.startswith(os.path.normpath(PUBLIC_DIR)) or not os.path.isfile(full_path):
+            self._send_json(404, {"ok": False, "error": "Not found"})
+            return
+
+        ctype, _ = mimetypes.guess_type(full_path)
+        with open(full_path, "rb") as f:
+            content = f.read()
+        self.send_response(200)
+        self.send_header("Content-Type", f"{ctype or 'application/octet-stream'}; charset=utf-8" if (ctype or "").startswith("text/") or full_path.endswith(".js") else (ctype or "application/octet-stream"))
+        self.send_header("Content-Length", str(len(content)))
+        self._send_security_headers()
+        self.end_headers()
+        self.wfile.write(content)
+
+    def do_POST(self) -> None:
+        route = urlparse(self.path).path
+        try:
+            payload = self._read_json_body()
+            if route == "/api/audit-domain":
+                res = audit_domain_posture(
+                    raw_domain=str(payload.get("domain", "")),
+                    authorized=bool(payload.get("authorized", False)),
+                )
+                rec_id = save_history(
+                    "DOMAIN_POSTURE",
+                    res["domain"],
+                    f"{res['grade']} ({res['score']}/100)",
+                    f"HTTP {res['http_status']} | TLS: {res['tls'].get('protocol')} | {res['elapsed_ms']} ms",
+                    res,
+                )
+                res["history_id"] = rec_id
+                self._send_json(200, {"ok": True, "result": res})
+                return
+
+            if route == "/api/lint-code":
+                res = lint_static_code(
+                    code=str(payload.get("code", "")),
+                    jwt_input=str(payload.get("jwt", "")),
+                )
+                save_history(
+                    "STATIC_LINTER",
+                    f"Snippet ({res['scanned_chars']} chars)",
+                    f"{res['total_findings']} Temuan",
+                    "Analisis statis offline kode/konfigurasi & higienitas JWT",
+                    res,
+                )
+                self._send_json(200, {"ok": True, "result": res})
+                return
+
+            if route == "/api/triage-gate":
+                res = evaluate_triage_gate(payload)
+                save_history(
+                    "TRIAGE_GATE",
+                    str(payload.get("target") or "Draft"),
+                    f"{res['cvss']['severity']} ({res['cvss']['score']})",
+                    res["verdict"],
+                    res,
+                )
+                self._send_json(200, {"ok": True, "result": res})
+                return
+
+            if route == "/api/cvss":
+                self._send_json(200, {"ok": True, "result": calculate_cvss31(payload)})
+                return
+
+            self._send_json(404, {"ok": False, "error": "Unknown API endpoint"})
+        except ValueError as ve:
+            self._send_json(400, {"ok": False, "error": str(ve)})
+        except Exception as exc:
+            traceback.print_exc()
+            self._send_json(500, {"ok": False, "error": f"Internal error: {exc}"})
+
+
+def run_server(host: str = "127.0.0.1", port: int = 47950) -> None:
+    init_db()
+    httpd = ThreadingHTTPServer((host, port), SecPulseHandler)
+    print(f"============================================================")
+    print(f"  ASTRA SecPulse SaaS v1.0 ONLINE -> http://{host}:{port}")
+    print(f"  Database Vault : {DB_PATH}")
+    print(f"  Mode           : Defensive Posture + Static Linter + Triage Gate")
+    print(f"============================================================")
+    try:
+        httpd.serve_forever()
+    except KeyboardInterrupt:
+        print("\n[SecPulse] Shutting down cleanly.")
+        httpd.server_close()
+
+
+if __name__ == "__main__":
+    port_arg = int(os.environ.get("SECPULSE_PORT", "47950"))
+    run_server(port=port_arg)

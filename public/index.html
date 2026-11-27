@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ASTRA SecPulse SaaS — Cyber Posture & Bug Bounty Triage Platform</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-badge">SP</div>
+      <div>
+        <h1>ASTRA SecPulse <span class="pill-pro">SaaS v1.0</span></h1>
+        <p>Authorized Security Posture Grader, Static Code Linter &amp; Anti-N/A Triage Studio</p>
+      </div>
+    </div>
+    <div class="topbar-meta">
+      <span class="kbd-hint" title="Kompatibel Keyboard 60% (Tanpa F1-F12)">Pintasan: <b>Alt+1..4</b> Pindah Tab · <b>Ctrl+Enter</b> Eksekusi</span>
+      <span id="healthBadge" class="status-pill online">● Engine Ready</span>
+    </div>
+  </header>
+
+  <nav class="nav-tabs" aria-label="Modul SaaS">
+    <button class="tab-btn active" data-tab="posture"><span>Alt+1</span> 1. Audit Postur Domain (A+ s.d. F)</button>
+    <button class="tab-btn" data-tab="linter"><span>Alt+2</span> 2. Static Code &amp; JWT Linter</button>
+    <button class="tab-btn" data-tab="triage"><span>Alt+3</span> 3. 7-Gate Bug Bounty &amp; CVSS 3.1</button>
+    <button class="tab-btn" data-tab="vault"><span>Alt+4</span> 4. Riwayat Audit &amp; Paket SaaS</button>
+  </nav>
+
+  <main class="container">
+    <!-- TAB 1: PASSIVE DOMAIN POSTURE -->
+    <section id="tab-posture" class="tab-panel active">
+      <div class="grid-two">
+        <div class="card">
+          <h2>1. Passive Domain Security Posture Grader</h2>
+          <p class="muted">Memeriksa 10 kontrol pertahanan pasif (SSL/TLS, HSTS, CSP, Anti-Clickjacking, CORS, Cookie Flags, DNS SPF/DMARC, &amp; RFC 9116 <code>security.txt</code>) tanpa request intrusif.</p>
+
+          <label class="field-label" for="domainInput">Nama Domain Publik</label>
+          <div class="input-row">
+            <input id="domainInput" type="text" placeholder="contoh: cloudflare.com atau domain klien Anda" value="cloudflare.com" />
+            <button id="btnPresetCF" type="button" class="btn-ghost">Contoh A+</button>
+            <button id="btnPresetEx" type="button" class="btn-ghost">example.com</button>
+          </div>
+
+          <label class="checkbox-row">
+            <input id="authCheckbox" type="checkbox" checked />
+            <span>Saya menyatakan memiliki otorisasi pemilik aset atau cakupan VDP/Bug Bounty resmi untuk melakukan pemeriksaan header pasif pada domain ini.</span>
+          </label>
+
+          <button id="btnRunDomain" type="button" class="btn-primary">Jalankan Audit Postur Pasif (Ctrl+Enter)</button>
+          <div id="domainError" class="alert-error hidden"></div>
+        </div>
+
+        <div class="card score-card" id="postureSummaryCard">
+          <div class="grade-ring" id="gradeRing">
+            <span id="gradeLetter">--</span>
+            <small id="gradeScore">Belum Diaudit</small>
+          </div>
+          <div class="score-meta">
+            <h3 id="auditedDomainTitle">Siap Memeriksa Postur Domain</h3>
+            <p id="auditedMetaText" class="muted">Hasil skor kepatuhan 0–100 beserta konfigurasi perbaikan otomatis Nginx &amp; Node.js Express akan tampil di sini.</p>
+            <div id="tlsBadgeRow" class="badge-row"></div>
+          </div>
+        </div>
+      </div>
+
+      <div id="postureResultsWrap" class="hidden">
+        <div class="card">
+          <h3>Rincian 10 Kontrol Pertahanan Siber</h3>
+          <div id="checksTableWrap" class="checks-list"></div>
+        </div>
+
+        <div class="grid-two">
+          <div class="card">
+            <div class="card-head-inline">
+              <h3>Auto-Fix Konfigurasi Nginx</h3>
+              <button id="btnCopyNginx" type="button" class="btn-ghost">Salin Kode</button>
+            </div>
+            <pre id="nginxSnippet" class="code-box"></pre>
+          </div>
+          <div class="card">
+            <div class="card-head-inline">
+              <h3>Auto-Fix Node.js Express (Helmet)</h3>
+              <button id="btnCopyExpress" type="button" class="btn-ghost">Salin Kode</button>
+            </div>
+            <pre id="expressSnippet" class="code-box"></pre>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 2: OFFLINE STATIC CODE & JWT LINTER -->
+    <section id="tab-linter" class="tab-panel">
+      <div class="grid-two">
+        <div class="card">
+          <div class="card-head-inline">
+            <h2>Offline Static Security Linter</h2>
+            <button id="btnLoadSampleCode" type="button" class="btn-ghost">Muat Sampel Kode Rentan</button>
+          </div>
+          <p class="muted">100% analisis lokal di memori (0 trafik jaringan). Tempel potongan kode HTML/JS/API atau token JWT untuk mendeteksi kunci reCAPTCHA palsu, CSRF kosong, rantai XSS + <code>localStorage</code>, dan masa aktif JWT berlebih.</p>
+
+          <label class="field-label" for="codeSnippetInput">Potongan Kode Frontend / Backend / Config</label>
+          <textarea id="codeSnippetInput" rows="9" placeholder="Tempel potongan kode JS, HTML form, atau route Express/Flask di sini..."></textarea>
+
+          <label class="field-label" for="jwtInput">Opsional: Inspeksi Struktur JWT (Offline Decode)</label>
+          <input id="jwtInput" type="text" placeholder="eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..." />
+
+          <button id="btnRunLinter" type="button" class="btn-primary">Analisis Kode &amp; JWT Secara Offline</button>
+        </div>
+
+        <div class="card">
+          <h3>Hasil Deteksi Anti-Pattern &amp; Higienitas JWT</h3>
+          <div id="linterOutput" class="checks-list">
+            <p class="muted">Klik <b>Muat Sampel Kode Rentan</b> lalu jalankan analisis untuk melihat deteksi rantai kerentanan otomatis.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 7-QUESTION TRIAGE GATE & CVSS 3.1 STUDIO -->
+    <section id="tab-triage" class="tab-panel">
+      <div class="grid-two">
+        <div class="card">
+          <h2>7-Question Anti-N/A Gate &amp; Kalkulator CVSS v3.1</h2>
+          <p class="muted">Melindungi skor <i>Signal</i> HackerOne/Bugcrowd Anda dari penolakan <i>Informative / N/A</i> otomatis sekaligus menyusun draf laporan standar industri.</p>
+
+          <div class="form-grid">
+            <div>
+              <label class="field-label" for="trTitle">Judul Temuan</label>
+              <input id="trTitle" type="text" value="Broken Object Level Authorization (BOLA) pada Endpoint Dokumen Tagihan" />
+            </div>
+            <div>
+              <label class="field-label" for="trTarget">Domain / Program Target</label>
+              <input id="trTarget" type="text" value="api.target-app.example" />
+            </div>
+            <div>
+              <label class="field-label" for="trEndpoint">Endpoint / Komponen</label>
+              <input id="trEndpoint" type="text" value="GET /api/v2/invoices/{uuid}" />
+            </div>
+            <div>
+              <label class="field-label" for="trVulnType">Klasifikasi Pola Temuan</label>
+              <select id="trVulnType">
+                <option value="bola_idor">BOLA / IDOR Terverifikasi Lintas Akun Uji (Akun A -> Akun B)</option>
+                <option value="broken_rbac">Missing Function-Level RBAC (Role Rendah Akses Fungsi Admin)</option>
+                <option value="ato_chain">Account Takeover / OAuth Token Leakage</option>
+                <option value="sqli_rce_ssrf">Server-Side Injection / SSRF ke Layanan Internal</option>
+                <option value="rate_limit_only">[JEBAKAN N/A] Hanya Tanpa Rate Limit (Tanpa Bukti ATO)</option>
+                <option value="cors_no_cred">[JEBAKAN N/A] Refleksi CORS Tanpa Allow-Credentials: true</option>
+                <option value="public_key_design">[JEBAKAN N/A] Sentry DSN / Public Client ID di JS</option>
+                <option value="local_opt_in_debug">[JEBAKAN N/A] Flag Debug Lokal Opt-In (.cef-enable-remote-debugging)</option>
+                <option value="self_data_only">[JEBAKAN N/A] Membaca Profil Sendiri (/users/me)</option>
+              </select>
+            </div>
+          </div>
+
+          <h4 class="subhead">Kalkulator Matematis Resmi CVSS v3.1</h4>
+          <div class="cvss-grid">
+            <label>Attack Vector (AV)
+              <select id="cvAV"><option value="N">Network (N)</option><option value="A">Adjacent (A)</option><option value="L">Local (L)</option><option value="P">Physical (P)</option></select>
+            </label>
+            <label>Attack Complexity (AC)
+              <select id="cvAC"><option value="L">Low (L)</option><option value="H">High (H)</option></select>
+            </label>
+            <label>Privileges Required (PR)
+              <select id="cvPR"><option value="L" selected>Low (L)</option><option value="N">None (N)</option><option value="H">High (H)</option></select>
+            </label>
+            <label>User Interaction (UI)
+              <select id="cvUI"><option value="N">None (N)</option><option value="R">Required (R)</option></select>
+            </label>
+            <label>Scope (S)
+              <select id="cvS"><option value="U">Unchanged (U)</option><option value="C">Changed (C)</option></select>
+            </label>
+            <label>Confidentiality (C)
+              <select id="cvC"><option value="H" selected>High (H)</option><option value="L">Low (L)</option><option value="N">None (N)</option></select>
+            </label>
+            <label>Integrity (I)
+              <select id="cvI"><option value="N" selected>None (N)</option><option value="L">Low (L)</option><option value="H">High (H)</option></select>
+            </label>
+            <label>Availability (A)
+              <select id="cvA"><option value="N" selected>None (N)</option><option value="L">Low (L)</option><option value="H">High (H)</option></select>
+            </label>
+          </div>
+
+          <h4 class="subhead">Checklist 7-Question Gate</h4>
+          <div class="gate-checks">
+            <label><input type="checkbox" id="g1" checked /> 1. Aset terkonfirmasi masuk daftar In-Scope resmi program.</label>
+            <label><input type="checkbox" id="g2" checked /> 2. Melintasi batas otorisasi nyata (Akun Uji A membaca/mengubah milik Akun Uji B).</label>
+            <label><input type="checkbox" id="g3" checked /> 3. Bukan fitur publik yang memang didokumentasikan oleh aplikasi.</label>
+            <label><input type="checkbox" id="g4" checked /> 4. Terbukti pada akun uji milik sendiri (bukan simulasi/tebakan scanner).</label>
+            <label><input type="checkbox" id="g5" checked /> 5. Tidak menuntut korban menyalakan mode developer/debug secara manual.</label>
+            <label><input type="checkbox" id="g6" checked /> 6. Memiliki dampak konkret pada kerahasiaan/integritas data.</label>
+            <label><input type="checkbox" id="g7" checked /> 7. Seluruh PII pihak ketiga sudah disensor penuh (UU PDP Compliant).</label>
+          </div>
+
+          <div class="form-grid">
+            <div>
+              <label class="field-label" for="trTemplate">Format Output Laporan</label>
+              <select id="trTemplate">
+                <option value="hackerone">HackerOne / Bugcrowd International (English)</option>
+                <option value="csirt_id">BSSN / CSIRT Indonesia Resmi (Bahasa Indonesia + UU PDP)</option>
+              </select>
+            </div>
+            <div>
+              <label class="field-label" for="trSummary">Ringkasan Teknis Singkat</label>
+              <input id="trSummary" type="text" value="Endpoint /api/v2/invoices/{uuid} tidak memvalidasi kepemilikan objek terhadap klaim sub JWT, sehingga Akun Uji B dapat membaca rincian tagihan Akun Uji A." />
+            </div>
+          </div>
+
+          <button id="btnRunTriage" type="button" class="btn-primary">Uji Kelayakan Gate &amp; Buat Laporan</button>
+        </div>
+
+        <div class="card">
+          <div id="triageVerdictBanner" class="verdict-banner">Skor CVSS &amp; Keputusan Gate akan muncul di sini</div>
+          <div id="triageAlerts" class="checks-list"></div>
+          <div class="card-head-inline">
+            <h3>Draf Laporan Siap Kirim</h3>
+            <button id="btnCopyReport" type="button" class="btn-ghost">Salin Markdown</button>
+          </div>
+          <pre id="triageReportBox" class="code-box tall-box">Klik "Uji Kelayakan Gate & Buat Laporan" untuk menghasilkan dokumen.</pre>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 4: VAULT HISTORY & SAAS MONETIZATION BLUEPRINT -->
+    <section id="tab-vault" class="tab-panel">
+      <div class="card">
+        <div class="card-head-inline">
+          <h2>Riwayat Audit Tersimpan (SQLite Vault)</h2>
+          <button id="btnRefreshHistory" type="button" class="btn-ghost">Muat Ulang</button>
+        </div>
+        <div id="historyList" class="checks-list"></div>
+      </div>
+
+      <h3 class="section-title">Skema Paket Monetisasi B2B / B2C (Siap Integrasi Midtrans / LemonSqueezy)</h3>
+      <div class="pricing-grid">
+        <div class="card price-card">
+          <span class="tier-tag">STARTER FREE</span>
+          <h3>Rp 0 <small>/ bulan</small></h3>
+          <ul>
+            <li>3x Audit Postur Domain Pasif / hari</li>
+            <li>Kalkulator Resmi CVSS v3.1</li>
+            <li>7-Question Anti-N/A Triage Gate</li>
+          </ul>
+        </div>
+        <div class="card price-card featured">
+          <span class="tier-tag">PRO RESEARCHER</span>
+          <h3>Rp 99.000 <small>/ bulan</small></h3>
+          <ul>
+            <li>Unlimited Static JS &amp; JWT Security Linter</li>
+            <li>Export Laporan HackerOne, Bugcrowd &amp; CSIRT PDF/MD</li>
+            <li>Riwayat Vault Tanpa Batas</li>
+          </ul>
+        </div>
+        <div class="card price-card">
+          <span class="tier-tag">AGENCY / KAMPUS DEVSECOPS</span>
+          <h3>Rp 499.000 <small>/ bulan</small></h3>
+          <ul>
+            <li>Monitoring Sertifikat SSL, Header &amp; SPF/DMARC 25 Subdomain</li>
+            <li>Auto-Fix Generator Nginx, Apache, Cloudflare &amp; Express</li>
+            <li>Laporan Kepatuhan Berkala UU PDP No. 27/2022</li>
+          </ul>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <script src="/app.js"></script>
+</body>
+</html>
