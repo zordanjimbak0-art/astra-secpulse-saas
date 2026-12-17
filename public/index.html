@@ -11,12 +11,12 @@
     <div class="brand">
       <div class="brand-badge">SP</div>
       <div>
-        <h1>ASTRA SecPulse <span class="pill-pro">SaaS v1.0</span></h1>
-        <p>Authorized Security Posture Grader, Static Code Linter &amp; Anti-N/A Triage Studio</p>
+        <h1>ASTRA SecPulse <span class="pill-pro">SaaS v2.0</span></h1>
+        <p>Authorized Security Posture Grader, Scope Guard, Offline SAST &amp; Anti-N/A Triage Studio</p>
       </div>
     </div>
     <div class="topbar-meta">
-      <span class="kbd-hint" title="Kompatibel Keyboard 60% (Tanpa F1-F12)">Pintasan: <b>Alt+1..4</b> Pindah Tab · <b>Ctrl+Enter</b> Eksekusi</span>
+      <span class="kbd-hint" title="Pintasan Keyboard">Pintasan: <b>Alt+1..5</b> Pindah Tab · <b>Ctrl+Enter</b> Eksekusi</span>
       <span id="healthBadge" class="status-pill online">● Engine Ready</span>
     </div>
   </header>
@@ -26,6 +26,7 @@
     <button class="tab-btn" data-tab="linter"><span>Alt+2</span> 2. Static Code &amp; JWT Linter</button>
     <button class="tab-btn" data-tab="triage"><span>Alt+3</span> 3. 7-Gate Bug Bounty &amp; CVSS 3.1</button>
     <button class="tab-btn" data-tab="vault"><span>Alt+4</span> 4. Riwayat Audit &amp; Paket SaaS</button>
+    <button class="tab-btn" data-tab="sast"><span>Alt+5</span> 5. Scope Guard &amp; SAST Repo</button>
   </nav>
 
   <main class="container">
@@ -48,6 +49,11 @@
             <span>Saya menyatakan memiliki otorisasi pemilik aset atau cakupan VDP/Bug Bounty resmi untuk melakukan pemeriksaan header pasif pada domain ini.</span>
           </label>
 
+          <label class="checkbox-row">
+            <input id="scopeGuardCheckbox" type="checkbox" />
+            <span>Aktifkan <b>Strict Scope Guard</b> (wajib cocok dengan daftar In-Scope aktif di Tab 5 &amp; otomatis blokir domain Out-of-Scope).</span>
+          </label>
+
           <button id="btnRunDomain" type="button" class="btn-primary">Jalankan Audit Postur Pasif (Ctrl+Enter)</button>
           <div id="domainError" class="alert-error hidden"></div>
         </div>
@@ -67,7 +73,10 @@
 
       <div id="postureResultsWrap" class="hidden">
         <div class="card">
-          <h3>Rincian 10 Kontrol Pertahanan Siber</h3>
+          <div class="card-head-inline">
+            <h3>Rincian 10 Kontrol Pertahanan Siber</h3>
+            <button id="btnCopyPostureMd" type="button" class="btn-ghost">Salin Laporan MD</button>
+          </div>
           <div id="checksTableWrap" class="checks-list"></div>
         </div>
 
@@ -260,6 +269,75 @@
             <li>Auto-Fix Generator Nginx, Apache, Cloudflare &amp; Express</li>
             <li>Laporan Kepatuhan Berkala UU PDP No. 27/2022</li>
           </ul>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 5: AUTHORIZED SCOPE GUARD & LOCAL OFFLINE SAST SCANNER -->
+    <section id="tab-sast" class="tab-panel">
+      <div class="grid-two">
+        <div class="card">
+          <div class="card-head-inline">
+            <h2>Authorized Scope Vault</h2>
+            <button id="btnPresetScope" type="button" class="btn-ghost">Muat Contoh Scope</button>
+          </div>
+          <p class="muted">Daftarkan aset milik sendiri atau cakupan program Bug Bounty / VDP resmi. Aturan <b>Out-of-Scope</b> selalu memblokir target secara otomatis bila <i>Strict Scope Guard</i> aktif.</p>
+
+          <div class="form-grid">
+            <div>
+              <label class="field-label" for="scopeProg">Nama Program / Aset</label>
+              <input id="scopeProg" type="text" placeholder="contoh: Demo VDP / Aset Pribadi" />
+            </div>
+            <div>
+              <label class="field-label" for="scopePlatform">Platform / Sumber Izin</label>
+              <select id="scopePlatform">
+                <option value="Owned Asset">Aset Milik Sendiri</option>
+                <option value="HackerOne">HackerOne</option>
+                <option value="Bugcrowd">Bugcrowd</option>
+                <option value="VDP / Written Auth">VDP / Izin Tertulis</option>
+              </select>
+            </div>
+          </div>
+
+          <label class="field-label" for="scopeIn">Daftar In-Scope (pisah koma/baris, dukung wildcard *.domain.com)</label>
+          <textarea id="scopeIn" rows="2" placeholder="example.com, *.example.com"></textarea>
+
+          <label class="field-label" for="scopeOut">Daftar Out-of-Scope (selalu diblokir)</label>
+          <textarea id="scopeOut" rows="2" placeholder="admin.example.com, billing.example.com"></textarea>
+
+          <label class="field-label" for="scopeUrl">URL Kebijakan / Referensi Otorisasi (Opsional)</label>
+          <input id="scopeUrl" type="text" placeholder="https://example.com/.well-known/security.txt" />
+
+          <button id="btnAddScope" type="button" class="btn-primary">Simpan ke Authorized Scope Vault</button>
+          <div id="scopeError" class="alert-error hidden"></div>
+
+          <h3 class="subhead">Daftar Scope Aktif</h3>
+          <div id="scopeList" class="checks-list"></div>
+        </div>
+
+        <div class="card">
+          <h2>Offline Local Repo SAST &amp; Secret Scanner</h2>
+          <p class="muted">100% analisis statis lokal (0 trafik jaringan, read-only, file <code>.env</code>/kunci dilewati otomatis). Memeriksa 10 aturan DevSecOps OWASP pada folder proyek di bawah <code>D:\Game\DAFFA_PROJECTS</code>.</p>
+
+          <label class="field-label" for="sastPathInput">Nama Folder / Path Proyek Lokal</label>
+          <div class="input-row">
+            <input id="sastPathInput" type="text" value="Astra_SecPulse_SaaS" placeholder="contoh: ASTRA_ABSEN_CF atau path lengkap" />
+            <button id="btnSastPreset1" type="button" class="btn-ghost">SecPulse</button>
+            <button id="btnSastPreset2" type="button" class="btn-ghost">Absen CF</button>
+            <button id="btnSastPreset3" type="button" class="btn-ghost">Academia</button>
+          </div>
+
+          <button id="btnRunSast" type="button" class="btn-primary">Jalankan Audit SAST Lokal (Ctrl+Enter)</button>
+          <div id="sastError" class="alert-error hidden"></div>
+
+          <div id="sastSummaryWrap" class="hidden">
+            <div class="card-head-inline" style="margin-top:14px;">
+              <h3 id="sastSummaryHead">Ringkasan SAST</h3>
+              <button id="btnCopySastMd" type="button" class="btn-ghost">Salin Laporan MD</button>
+            </div>
+            <div id="sastBadgeRow" class="badge-row" style="margin-bottom:10px;"></div>
+            <div id="sastFindingsList" class="checks-list"></div>
+          </div>
         </div>
       </div>
     </section>

@@ -1,8 +1,10 @@
 (function () {
   "use strict";
 
-  const tabs = ["posture", "linter", "triage", "vault"];
+  const tabs = ["posture", "linter", "triage", "vault", "sast"];
   let activeTab = "posture";
+  let lastPostureMd = "";
+  let lastSastMd = "";
 
   function switchTab(tabName) {
     if (!tabs.includes(tabName)) return;
@@ -15,6 +17,8 @@
     });
     if (tabName === "vault") {
       loadHistory();
+    } else if (tabName === "sast") {
+      loadScopes();
     }
   }
 
@@ -22,9 +26,9 @@
     btn.addEventListener("click", () => switchTab(btn.dataset.tab));
   });
 
-  // 60% Keyboard Friendly Shortcuts (Alt+1..4, Ctrl+Enter — zero F-keys!)
+  // Keyboard Shortcuts (Alt+1..5, Ctrl+Enter)
   document.addEventListener("keydown", (ev) => {
-    if (ev.altKey && ["1", "2", "3", "4"].includes(ev.key)) {
+    if (ev.altKey && ["1", "2", "3", "4", "5"].includes(ev.key)) {
       ev.preventDefault();
       switchTab(tabs[ parseInt(ev.key, 10) - 1 ]);
     } else if (ev.ctrlKey && ev.key === "Enter") {
@@ -32,6 +36,7 @@
       if (activeTab === "posture") runDomainAudit();
       else if (activeTab === "linter") runStaticLinter();
       else if (activeTab === "triage") runTriageGate();
+      else if (activeTab === "sast") runLocalSast();
     }
   });
 
@@ -73,7 +78,9 @@
       const res = await postJson("/api/audit-domain", {
         domain: document.getElementById("domainInput").value,
         authorized: document.getElementById("authCheckbox").checked,
+        enforce_scope_guard: document.getElementById("scopeGuardCheckbox").checked,
       });
+      lastPostureMd = res.report_markdown || "";
 
       const ring = document.getElementById("gradeRing");
       ring.className = "grade-ring " + (res.score >= 80 ? "grade-good" : res.score >= 55 ? "grade-mid" : "grade-bad");
@@ -136,6 +143,15 @@
   document.getElementById("btnCopyNginx").addEventListener("click", () => copyFrom("nginxSnippet", "btnCopyNginx"));
   document.getElementById("btnCopyExpress").addEventListener("click", () => copyFrom("expressSnippet", "btnCopyExpress"));
   document.getElementById("btnCopyReport").addEventListener("click", () => copyFrom("triageReportBox", "btnCopyReport"));
+  document.getElementById("btnCopyPostureMd").addEventListener("click", () => {
+    if (!lastPostureMd) return;
+    navigator.clipboard.writeText(lastPostureMd).then(() => {
+      const b = document.getElementById("btnCopyPostureMd");
+      const old = b.textContent;
+      b.textContent = "Tersalin!";
+      setTimeout(() => { b.textContent = old; }, 1400);
+    });
+  });
 
   // --- TAB 2: OFFLINE STATIC LINTER ---
   document.getElementById("btnLoadSampleCode").addEventListener("click", () => {
@@ -276,4 +292,138 @@
     }
   }
   document.getElementById("btnRefreshHistory").addEventListener("click", loadHistory);
+
+  // --- TAB 5: AUTHORIZED SCOPE VAULT & OFFLINE LOCAL SAST ---
+  async function loadScopes() {
+    const wrap = document.getElementById("scopeList");
+    try {
+      const r = await fetch("/api/scopes");
+      const d = await r.json();
+      if (!d.items || d.items.length === 0) {
+        wrap.innerHTML = '<p class="muted">Belum ada scope terdaftar. Klik <b>Muat Contoh Scope</b> atau isi manual aset resmi Anda.</p>';
+        return;
+      }
+      wrap.innerHTML = d.items
+        .map(
+          (sc) =>
+            '<div class="check-item">' +
+            '<div class="check-head"><span>🛡️ ' + escHtml(sc.program_name) + " (" + escHtml(sc.platform) + ")</span>" +
+            '<button type="button" class="btn-ghost btn-del-scope" data-scope-id="' + escHtml(sc.id) + '">Hapus</button></div>' +
+            '<div class="check-detail"><b>In-Scope:</b> <code>' + escHtml(sc.in_scope) + "</code>" +
+            (sc.out_of_scope ? ' | <b>Out-of-Scope:</b> <code>' + escHtml(sc.out_of_scope) + "</code>" : "") + "</div>" +
+            (sc.policy_url ? '<div class="check-fix">Policy: ' + escHtml(sc.policy_url) + "</div>" : "") +
+            "</div>"
+        )
+        .join("");
+    } catch (e) {
+      wrap.innerHTML = '<p class="muted">Gagal memuat Scope Vault.</p>';
+    }
+  }
+
+  document.getElementById("scopeList").addEventListener("click", async (ev) => {
+    const btn = ev.target.closest(".btn-del-scope");
+    if (!btn) return;
+    const id = btn.getAttribute("data-scope-id");
+    try {
+      await fetch("/api/scopes/" + encodeURIComponent(id), { method: "DELETE" });
+      loadScopes();
+    } catch (_) {}
+  });
+
+  document.getElementById("btnPresetScope").addEventListener("click", () => {
+    document.getElementById("scopeProg").value = "Demo Authorized Domain";
+    document.getElementById("scopePlatform").value = "Owned Asset";
+    document.getElementById("scopeIn").value = "example.com, *.example.com, cloudflare.com";
+    document.getElementById("scopeOut").value = "admin.example.com";
+    document.getElementById("scopeUrl").value = "https://example.com/.well-known/security.txt";
+  });
+
+  document.getElementById("btnAddScope").addEventListener("click", async () => {
+    const errBox = document.getElementById("scopeError");
+    errBox.classList.add("hidden");
+    try {
+      await postJson("/api/scopes", {
+        program_name: document.getElementById("scopeProg").value,
+        platform: document.getElementById("scopePlatform").value,
+        in_scope: document.getElementById("scopeIn").value,
+        out_of_scope: document.getElementById("scopeOut").value,
+        policy_url: document.getElementById("scopeUrl").value,
+      });
+      document.getElementById("scopeProg").value = "";
+      document.getElementById("scopeIn").value = "";
+      document.getElementById("scopeOut").value = "";
+      document.getElementById("scopeUrl").value = "";
+      loadScopes();
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+    }
+  });
+
+  document.getElementById("btnSastPreset1").addEventListener("click", () => {
+    document.getElementById("sastPathInput").value = "Astra_SecPulse_SaaS";
+  });
+  document.getElementById("btnSastPreset2").addEventListener("click", () => {
+    document.getElementById("sastPathInput").value = "ASTRA_ABSEN_CF";
+  });
+  document.getElementById("btnSastPreset3").addEventListener("click", () => {
+    document.getElementById("sastPathInput").value = "ASTRA_ACADEMIA";
+  });
+
+  async function runLocalSast() {
+    const btn = document.getElementById("btnRunSast");
+    const errBox = document.getElementById("sastError");
+    const wrap = document.getElementById("sastSummaryWrap");
+    errBox.classList.add("hidden");
+    btn.disabled = true;
+    btn.textContent = "Memindai Kode Lokal Secara Offline...";
+    try {
+      const res = await postJson("/api/scan-repo", {
+        target_dir: document.getElementById("sastPathInput").value,
+      });
+      lastSastMd = res.report_markdown || "";
+      document.getElementById("sastSummaryHead").textContent =
+        "Skor " + res.grade + " (" + res.score + "/100) — " + res.files_scanned + " file (" + res.elapsed_ms + " ms)";
+      const sc = res.severity_counts;
+      document.getElementById("sastBadgeRow").innerHTML =
+        '<span class="mini-badge">CRITICAL: ' + sc.CRITICAL + "</span>" +
+        '<span class="mini-badge">HIGH: ' + sc.HIGH + "</span>" +
+        '<span class="mini-badge">MEDIUM: ' + sc.MEDIUM + "</span>" +
+        '<span class="mini-badge">LOW: ' + sc.LOW + "</span>";
+      const listEl = document.getElementById("sastFindingsList");
+      if (!res.findings || res.findings.length === 0) {
+        listEl.innerHTML = '<div class="check-item"><div class="check-head"><span>✅ Bersih</span><span>0 Temuan</span></div><div class="check-detail">Tidak ditemukan anti-pattern keamanan statis pada proyek ini.</div></div>';
+      } else {
+        listEl.innerHTML = res.findings
+          .map((f) => {
+            const cls = f.severity === "CRITICAL" || f.severity === "HIGH" ? "check-item fail-high" : f.severity === "MEDIUM" ? "check-item fail-med" : "check-item fail-low";
+            return (
+              '<div class="' + cls + '">' +
+              '<div class="check-head"><span>[' + escHtml(f.severity) + "] " + escHtml(f.title) + "</span><span>" + escHtml(f.file) + ":" + escHtml(f.line) + "</span></div>" +
+              '<div class="check-detail"><b>' + escHtml(f.owasp) + "</b> · <code>" + escHtml(f.evidence) + "</code></div>" +
+              '<div class="check-fix">Perbaikan: ' + escHtml(f.remediation) + "</div></div>"
+            );
+          })
+          .join("");
+      }
+      wrap.classList.remove("hidden");
+    } catch (err) {
+      errBox.textContent = err.message;
+      errBox.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Jalankan Audit SAST Lokal (Ctrl+Enter)";
+    }
+  }
+  document.getElementById("btnRunSast").addEventListener("click", runLocalSast);
+
+  document.getElementById("btnCopySastMd").addEventListener("click", () => {
+    if (!lastSastMd) return;
+    navigator.clipboard.writeText(lastSastMd).then(() => {
+      const b = document.getElementById("btnCopySastMd");
+      const old = b.textContent;
+      b.textContent = "Tersalin!";
+      setTimeout(() => { b.textContent = old; }, 1400);
+    });
+  });
 })();

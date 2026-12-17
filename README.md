@@ -1,8 +1,8 @@
-# 🛡️ ASTRA SecPulse SaaS & PowerShell Suite v1.0
+# 🛡️ ASTRA SecPulse SaaS & PowerShell Suite v2.0
 
-**Authorized Passive Security Posture Grader, Static Code/JWT Linter, Windows Host Hardening Auditor & 7-Gate Bug Bounty Triage Platform.**
+**Authorized Passive Security Posture Grader, Strict Scope Guard, Offline SAST Repo Scanner, JWT Linter, Windows Host Hardening Auditor & 7-Gate Bug Bounty Triage Platform.**
 
-Dirancang ringan (**0 MB VRAM**, `<20 MB RAM`, tanpa dependensi eksternal berat), dilengkapi proteksi **Anti-SSRF**, serta kompatibel penuh dengan **Keyboard 60%** (`Alt+1..4`, `Ctrl+Enter`, & menu `1-5 / Q`).
+Dirancang ringan (**0 MB VRAM**, `<20 MB RAM`, tanpa dependensi eksternal berat), dilengkapi proteksi **Anti-SSRF**, serta kompatibel penuh dengan **Keyboard Full-Size & 60%** (`Alt+1..5`, `Ctrl+Enter`, & menu `1-5 / Q`).
 
 ---
 
@@ -10,7 +10,8 @@ Dirancang ringan (**0 MB VRAM**, `<20 MB RAM`, tanpa dependensi eksternal berat)
 
 ### 1. Web SaaS Edition (`server.py` + `public/`)
 * **Passive Domain Security Posture Grader (`A+` s.d. `F`):** Memeriksa 10 kontrol pertahanan pasif (SSL/TLS handshake & masa berlaku sertifikat, HSTS, CSP, Anti-Clickjacking, `nosniff`, Referrer/Permissions Policy, CORS hygiene, Cookie flags, DNS `SPF` & `DMARC` via DoH, serta RFC 9116 `security.txt`).
-* **Auto-Remediation Generator:** Menghasilkan konfigurasi penguatan siap salin untuk **Nginx** dan **Node.js Express (`helmet`)**.
+* **Auto-Remediation Generator & Markdown Export:** Menghasilkan konfigurasi penguatan siap salin untuk **Nginx** dan **Node.js Express (`helmet`)**, serta salinan laporan cepat dalam format Markdown (`Salin Laporan MD`).
+* **Strict Scope Guard & Offline SAST Repo Scanner (Tab 5):** Pengecekan proyek lokal secara *offline* dengan proteksi path terbatasi untuk mendeteksi indikasi secret/token hardcoded, pola berisiko SAST, serta memvalidasi domain target terhadap daftar *In-Scope / Out-of-Scope* sebelum audit pasif dijalankan.
 * **Offline Static Security & JWT Linter:** Analisis lokal di memori (0 trafik jaringan) untuk mendeteksi kunci reCAPTCHA demo/test, CSRF token kosong, rantai *DOM XSS + `localStorage` JWT*, kebocoran URL `localhost`, serta dekode masa aktif (`TTL`) & klaim sensitif pada JWT.
 * **7-Question Anti-N/A Gate & Official CVSS v3.1 Calculator:** Kalkulator matematis sesuai spesifikasi FIRST.org CVSS v3.1, pendeteksi otomatis jebakan laporan *Informative / N/A*, dan generator laporan format **HackerOne/Bugcrowd** maupun **CSIRT Indonesia (UU PDP No. 27/2022)**.
 * **SQLite Audit Vault:** Penyimpanan riwayat audit lokal otomatis.

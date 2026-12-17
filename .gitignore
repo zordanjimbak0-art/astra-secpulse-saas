@@ -5,10 +5,14 @@
 secpulse_ps_history.json
 *laporan*.md
 *.log
+reports/
 
 # Python cache & environments
 __pycache__/
 *.py[cod]
+.pytest_cache/
+*.egg-info/
 .venv/
 venv/
 .env
+

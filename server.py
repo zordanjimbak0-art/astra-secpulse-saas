@@ -49,8 +49,13 @@ from auditor_service import (  # noqa: E402
     audit_domain_posture,
     calculate_cvss31,
     evaluate_triage_gate,
+    extract_clean_hostname,
     lint_static_code,
+    match_domain_scope,
+    scan_local_project_sast,
 )
+
+ALLOWED_SAST_ROOT = os.environ.get("SECPULSE_SAST_ROOT", r"D:\Game\DAFFA_PROJECTS")
 
 
 def init_db() -> None:
@@ -68,7 +73,65 @@ def init_db() -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS authorized_scopes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                program_name TEXT NOT NULL,
+                platform TEXT NOT NULL,
+                in_scope TEXT NOT NULL,
+                out_of_scope TEXT NOT NULL,
+                policy_url TEXT NOT NULL,
+                notes TEXT NOT NULL,
+                active INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
         conn.commit()
+
+
+def list_scopes() -> list[dict]:
+    with sqlite3.connect(DB_PATH) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute(
+            "SELECT id, program_name, platform, in_scope, out_of_scope, policy_url, notes, active, created_at FROM authorized_scopes ORDER BY id DESC"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+
+def create_scope(data: dict) -> int:
+    prog = str(data.get("program_name") or "").strip()
+    in_scope = str(data.get("in_scope") or "").strip()
+    if not prog or not in_scope:
+        raise ValueError("Nama program dan daftar domain IN-SCOPE wajib diisi.")
+    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO authorized_scopes (program_name, platform, in_scope, out_of_scope, policy_url, notes, active, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                prog,
+                str(data.get("platform") or "Owned / VDP").strip(),
+                in_scope,
+                str(data.get("out_of_scope") or "").strip(),
+                str(data.get("policy_url") or "").strip(),
+                str(data.get("notes") or "").strip(),
+                1 if data.get("active", True) else 0,
+                now_str,
+            ),
+        )
+        conn.commit()
+        return int(cur.lastrowid)
+
+
+def delete_scope(scope_id: int) -> bool:
+    with sqlite3.connect(DB_PATH) as conn:
+        cur = conn.execute("DELETE FROM authorized_scopes WHERE id = ?", (scope_id,))
+        conn.commit()
+        return cur.rowcount > 0
 
 
 def save_history(audit_type: str, target: str, score_or_sev: str, summary: str, payload: dict) -> int:
@@ -130,11 +193,23 @@ class SecPulseHandler(BaseHTTPRequestHandler):
         route = parsed.path
 
         if route == "/api/health":
-            self._send_json(200, {"ok": True, "service": "ASTRA SecPulse SaaS v1.0", "history_count": len(list_history(100))})
+            self._send_json(
+                200,
+                {
+                    "ok": True,
+                    "service": "ASTRA SecPulse SaaS v2.0",
+                    "history_count": len(list_history(100)),
+                    "scopes_count": len(list_scopes()),
+                },
+            )
             return
 
         if route == "/api/history":
             self._send_json(200, {"ok": True, "items": list_history(40)})
+            return
+
+        if route == "/api/scopes":
+            self._send_json(200, {"ok": True, "items": list_scopes(), "sast_root": ALLOWED_SAST_ROOT})
             return
 
         if route == "/.well-known/security.txt":
@@ -163,6 +238,23 @@ class SecPulseHandler(BaseHTTPRequestHandler):
         self._send_security_headers()
         self.end_headers()
         self.wfile.write(content)
+
+    def do_DELETE(self) -> None:
+        route = urlparse(self.path).path
+        if API_KEY_REQUIRED:
+            supplied_key = (self.headers.get("X-API-Key") or "").strip()
+            if not hmac.compare_digest(supplied_key, API_KEY_REQUIRED):
+                self._send_json(401, {"ok": False, "error": "Unauthorized: Valid X-API-Key header required."})
+                return
+        if route.startswith("/api/scopes/"):
+            sid_str = route.split("/api/scopes/", 1)[1].strip("/")
+            if not sid_str.isdigit():
+                self._send_json(400, {"ok": False, "error": "Invalid scope ID"})
+                return
+            ok = delete_scope(int(sid_str))
+            self._send_json(200 if ok else 404, {"ok": ok, "deleted_id": int(sid_str)})
+            return
+        self._send_json(404, {"ok": False, "error": "Unknown DELETE endpoint"})
 
     def do_POST(self) -> None:
         route = urlparse(self.path).path
@@ -194,10 +286,21 @@ class SecPulseHandler(BaseHTTPRequestHandler):
         try:
             payload = self._read_json_body()
             if route == "/api/audit-domain":
+                raw_dom = str(payload.get("domain", ""))
+                enforce_guard = bool(payload.get("enforce_scope_guard", False))
+                scope_info = None
+                if enforce_guard:
+                    host_clean = extract_clean_hostname(raw_dom)
+                    scope_info = match_domain_scope(host_clean, list_scopes())
+                    if not scope_info["allowed"]:
+                        self._send_json(403, {"ok": False, "error": scope_info["reason"], "scope_check": scope_info})
+                        return
                 res = audit_domain_posture(
-                    raw_domain=str(payload.get("domain", "")),
+                    raw_domain=raw_dom,
                     authorized=bool(payload.get("authorized", False)),
                 )
+                if scope_info:
+                    res["scope_check"] = scope_info
                 rec_id = save_history(
                     "DOMAIN_POSTURE",
                     res["domain"],
@@ -206,6 +309,26 @@ class SecPulseHandler(BaseHTTPRequestHandler):
                     res,
                 )
                 res["history_id"] = rec_id
+                self._send_json(200, {"ok": True, "result": res})
+                return
+
+            if route == "/api/scopes":
+                sid = create_scope(payload)
+                self._send_json(201, {"ok": True, "result": {"id": sid, "items": list_scopes()}})
+                return
+
+            if route == "/api/scan-repo":
+                res = scan_local_project_sast(
+                    target_dir=str(payload.get("target_dir", "")),
+                    allowed_root=ALLOWED_SAST_ROOT,
+                )
+                save_history(
+                    "LOCAL_SAST",
+                    os.path.basename(res["target_dir"]) or res["target_dir"],
+                    f"{res['grade']} ({res['score']}/100)",
+                    f"{res['files_scanned']} file | {res['total_findings']} temuan ({res['severity_counts']['CRITICAL']}C/{res['severity_counts']['HIGH']}H/{res['severity_counts']['MEDIUM']}M/{res['severity_counts']['LOW']}L)",
+                    res,
+                )
                 self._send_json(200, {"ok": True, "result": res})
                 return
 
@@ -252,9 +375,9 @@ def run_server(host: str = "127.0.0.1", port: int = 47950) -> None:
     init_db()
     httpd = ThreadingHTTPServer((host, port), SecPulseHandler)
     print(f"============================================================")
-    print(f"  ASTRA SecPulse SaaS v1.0 ONLINE -> http://{host}:{port}")
+    print(f"  ASTRA SecPulse SaaS v2.0 ONLINE -> http://{host}:{port}")
     print(f"  Database Vault : {DB_PATH}")
-    print(f"  Mode           : Defensive Posture + Static Linter + Triage Gate")
+    print(f"  Mode           : Defensive Posture + Scope Guard + Offline SAST + Triage Gate")
     print(f"============================================================")
     try:
         httpd.serve_forever()

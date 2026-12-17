@@ -6,9 +6,11 @@ from __future__ import annotations
 
 import base64
 import datetime
+import fnmatch
 import ipaddress
 import json
 import math
+import os
 import re
 import socket
 import ssl
@@ -19,8 +21,8 @@ import urllib.request
 from typing import Any
 
 
-def normalize_and_validate_domain(raw_input: str) -> str:
-    """Validate public hostname and block private/loopback/reserved IPs (SSRF defense)."""
+def extract_clean_hostname(raw_input: str) -> str:
+    """Parse and syntactically validate public hostname without making any DNS/network request."""
     cleaned = (raw_input or "").strip().lower()
     if not cleaned:
         raise ValueError("Masukkan nama domain terlebih dahulu (contoh: example.com).")
@@ -36,6 +38,12 @@ def normalize_and_validate_domain(raw_input: str) -> str:
 
     if host in {"localhost", "localdomain"} or host.endswith((".local", ".internal", ".lan")):
         raise ValueError("Domain internal/lokal diblokir oleh proteksi Anti-SSRF.")
+    return host
+
+
+def normalize_and_validate_domain(raw_input: str) -> str:
+    """Validate public hostname and block private/loopback/reserved IPs (SSRF defense)."""
+    host = extract_clean_hostname(raw_input)
 
     try:
         addr_infos = socket.getaddrinfo(host, 443, proto=socket.IPPROTO_TCP)
@@ -62,12 +70,21 @@ def normalize_and_validate_domain(raw_input: str) -> str:
     return host
 
 
+def _verified_ssl_context() -> ssl.SSLContext:
+    """Strict verified TLS context using certifi CA bundle when installed (fixes Windows OpenSSL chain gaps)."""
+    try:
+        import certifi  # type: ignore
+        return ssl.create_default_context(cafile=certifi.where())
+    except Exception:
+        return ssl.create_default_context()
+
+
 def _query_doh_txt(name: str) -> list[str]:
     """Passive DNS TXT lookup over Cloudflare DoH (fast, non-blocking)."""
     url = f"https://cloudflare-dns.com/dns-query?name={urllib.parse.quote(name)}&type=TXT"
     req = urllib.request.Request(url, headers={"Accept": "application/dns-json", "User-Agent": "SecPulse-PassiveAuditor/1.0"})
     try:
-        with urllib.request.urlopen(req, timeout=5) as resp:
+        with urllib.request.urlopen(req, context=_verified_ssl_context(), timeout=5) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace"))
             answers = data.get("Answer") or []
             return [str(a.get("data", "")).strip('"') for a in answers if a.get("type") == 16]
@@ -77,7 +94,7 @@ def _query_doh_txt(name: str) -> list[str]:
 
 def _inspect_tls(host: str) -> dict[str, Any]:
     """Passive TLS handshake metadata inspection."""
-    ctx = ssl.create_default_context()
+    ctx = _verified_ssl_context()
     try:
         with socket.create_connection((host, 443), timeout=6) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as ssock:
@@ -122,7 +139,10 @@ class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 
 def _safe_open(req: urllib.request.Request, timeout: float = 8.0):
-    opener = urllib.request.build_opener(_SafeRedirectHandler(max_hops=5))
+    opener = urllib.request.build_opener(
+        _SafeRedirectHandler(max_hops=5),
+        urllib.request.HTTPSHandler(context=_verified_ssl_context()),
+    )
     return opener.open(req, timeout=timeout)
 
 
@@ -431,6 +451,22 @@ def audit_domain_posture(raw_domain: str, authorized: bool) -> dict[str, Any]:
     )
 
     elapsed_ms = round((time.perf_counter() - t0) * 1000)
+    audited_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    md_lines = [
+        f"# ASTRA SecPulse — Defensive Domain Posture Report ({host})",
+        f"- **Waktu Audit:** {audited_at} ({elapsed_ms} ms)",
+        f"- **Skor / Grade:** **{score}/100 ({grade})** | HTTP `{http_status}`",
+        f"- **TLS:** {tls_info.get('protocol')} ({tls_info.get('cipher')}) | Issuer: {tls_info.get('issuer')} | Sisa: {tls_info.get('days_remaining')} hari",
+        "",
+        "## Rincian Kontrol Pertahanan",
+    ]
+    for c in checks:
+        mark = "PASS" if c["passed"] else f"FAIL ({c['severity']})"
+        md_lines.append(f"- **[{mark}] {c['name']}** ({c['points']}/{c['max_points']} pts): {c['detail']}")
+        if not c["passed"]:
+            md_lines.append(f"  - *Rekomendasi:* {c['fix']}")
+    md_lines += ["", "## Rekomendasi Hardening Nginx", "```nginx", nginx_fix, "```"]
+
     return {
         "domain": host,
         "final_url": final_url,
@@ -444,7 +480,8 @@ def audit_domain_posture(raw_domain: str, authorized: bool) -> dict[str, Any]:
             "nginx": nginx_fix,
             "express": express_fix,
         },
-        "audited_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "report_markdown": "\n".join(md_lines),
+        "audited_at": audited_at,
     }
 
 
@@ -730,4 +767,284 @@ def evaluate_triage_gate(payload: dict[str, Any]) -> dict[str, Any]:
         "warnings": warnings,
         "cvss": cvss,
         "report_markdown": report_md,
+    }
+
+
+def _split_scope_rules(raw: str) -> list[str]:
+    out: list[str] = []
+    for part in re.split(r"[\n,;]+", raw or ""):
+        p = part.strip().lower()
+        if "://" in p:
+            p = (urllib.parse.urlparse(p).hostname or "").strip().lower()
+        p = p.split("/")[0].strip(".")
+        if p:
+            out.append(p)
+    return out
+
+
+def _host_matches_rule(host: str, rule: str) -> bool:
+    host = host.lower().strip(".")
+    rule = rule.lower().strip(".")
+    if not rule:
+        return False
+    if rule.startswith("*."):
+        suffix = rule[2:]
+        return host == suffix or host.endswith("." + suffix)
+    if "*" in rule:
+        return fnmatch.fnmatch(host, rule)
+    return host == rule
+
+
+def match_domain_scope(host: str, scopes: list[dict[str, Any]]) -> dict[str, Any]:
+    """Enforce authorized scope policy: explicit out-of-scope rules always override in-scope rules."""
+    active_scopes = [s for s in (scopes or []) if int(s.get("active", 1)) == 1]
+    if not active_scopes:
+        return {
+            "allowed": False,
+            "matched_program": None,
+            "matched_rule": None,
+            "reason": "Belum ada program aktif di Scope Vault. Tambahkan domain resmi/izin di Tab 5 terlebih dahulu.",
+        }
+
+    for sc in active_scopes:
+        for rule in _split_scope_rules(str(sc.get("out_of_scope", ""))):
+            if _host_matches_rule(host, rule):
+                return {
+                    "allowed": False,
+                    "matched_program": sc.get("program_name"),
+                    "matched_rule": rule,
+                    "reason": f"DIBLOKIR Scope Guard: '{host}' cocok dengan aturan OUT-OF-SCOPE '{rule}' pada program '{sc.get('program_name')}'.",
+                }
+
+    for sc in active_scopes:
+        for rule in _split_scope_rules(str(sc.get("in_scope", ""))):
+            if _host_matches_rule(host, rule):
+                return {
+                    "allowed": True,
+                    "matched_program": sc.get("program_name"),
+                    "matched_rule": rule,
+                    "reason": f"Diizinkan: '{host}' cocok dengan aturan IN-SCOPE '{rule}' ({sc.get('program_name')}).",
+                }
+
+    return {
+        "allowed": False,
+        "matched_program": None,
+        "matched_rule": None,
+        "reason": f"DIBLOKIR Scope Guard: '{host}' tidak terdaftar pada daftar IN-SCOPE program aktif mana pun.",
+    }
+
+
+_SAST_SKIP_DIRS = {
+    ".git", "node_modules", ".venv", "venv", "__pycache__", "target",
+    "dist", "build", ".wrangler", ".next", ".pytest_cache", ".mypy_cache",
+}
+_SAST_EXTS = {
+    ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".html", ".htm",
+    ".ps1", ".sh", ".yml", ".yaml", ".json", ".toml", ".cfg", ".conf",
+    ".php", ".go", ".rs", ".java", ".cs",
+}
+_SAST_RULES: list[tuple[str, str, str, str, re.Pattern[str], str, bool]] = [
+    (
+        "SAST-SECRET-TOKEN",
+        "CRITICAL",
+        "A02: Cryptographic Failures",
+        "Indikasi Secret/Token Hardcoded di Kode Sumber",
+        re.compile(r"(?:ghp_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z\-_]{30,}|-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----)"),
+        "Pindahkan seluruh kunci/token ke brankas environment (.env / secret manager) dan segera rotasi kunci bila sempat terpublikasi.",
+        True,
+    ),
+    (
+        "SAST-TLS-VERIFY",
+        "HIGH",
+        "A02: Cryptographic Failures",
+        "Verifikasi Sertifikat TLS/SSL Dinonaktifkan",
+        re.compile(r"(?:ssl\.CERT_NONE|verify\s*=\s*False|rejectUnauthorized\s*:\s*false)"),
+        "Aktifkan validasi sertifikat TLS default agar koneksi HTTPS terlindungi dari serangan MITM.",
+        False,
+    ),
+    (
+        "SAST-CMD-SHELL",
+        "HIGH",
+        "A03: Injection",
+        "Pemanggilan Shell Command Berisiko (shell=True / os.system)",
+        re.compile(r"(?:shell\s*=\s*True|\bos\.system\s*\()"),
+        "Gunakan daftar argumen (subprocess.run([...], shell=False)) tanpa interpolasi shell.",
+        False,
+    ),
+    (
+        "SAST-DYNAMIC-EVAL",
+        "HIGH",
+        "A03: Injection",
+        "Eksekusi Kode Dinamis Berisiko (eval / exec / new Function)",
+        re.compile(r"(?:\beval\s*\(|\bexec\s*\(|new\s+Function\s*\()"),
+        "Hindari eval/exec; gunakan parser data yang aman seperti json.loads atau ast.literal_eval.",
+        False,
+    ),
+    (
+        "SAST-SQL-CONCAT",
+        "HIGH",
+        "A03: Injection",
+        "Indikasi Interpolasi String pada Query SQL",
+        re.compile(r"(?:execute|query)\s*\(\s*(?:f[\"'][^\"']*(?:SELECT|INSERT|UPDATE|DELETE)\b[^\"']*\{|[\"'][^\"']*(?:SELECT|INSERT|UPDATE|DELETE)\b[^\"']*[\"']\s*\+)"),
+        "Gunakan parameterized query / prepared statements (?, %s, $1) untuk mencegah SQL Injection.",
+        False,
+    ),
+    (
+        "SAST-DOM-XSS",
+        "MEDIUM",
+        "A03: Injection",
+        "Penggunaan DOM HTML Sink Tanpa Sanitasi Eksplisit",
+        re.compile(r"(?:\.innerHTML\s*=|\.outerHTML\s*=|\bdocument\.write\s*\(|dangerouslySetInnerHTML)"),
+        "Gunakan textContent atau sanitasi ketat (DOMPurify / escHtml) sebelum merender konten dinamis.",
+        False,
+    ),
+    (
+        "SAST-CORS-WILD",
+        "MEDIUM",
+        "A05: Security Misconfiguration",
+        "Header CORS Wildcard (*)",
+        re.compile(r"Access-Control-Allow-Origin[\"']?\s*[:=,]\s*[\"']\*[\"']"),
+        "Batasi Access-Control-Allow-Origin hanya ke origin frontend yang dipercaya, khususnya pada endpoint terautentikasi.",
+        False,
+    ),
+    (
+        "SAST-DEBUG-ON",
+        "MEDIUM",
+        "A05: Security Misconfiguration",
+        "Mode Debug Aktif di Kode",
+        re.compile(r"(?:\bDEBUG\s*=\s*True\b|debug\s*=\s*True)"),
+        "Nonaktifkan mode debug di produksi dan kendalikan hanya melalui environment variable.",
+        False,
+    ),
+    (
+        "SAST-WEAK-PIN",
+        "MEDIUM",
+        "A07: Identification and Authentication Failures",
+        "Indikasi PIN Numerik Pendek Hardcoded",
+        re.compile(r"[\"']pin[\"']\s*:\s*[\"']\d{3,5}[\"']"),
+        "Ganti PIN statis pendek dengan token acak panjang (>=16 karakter) dari environment variable.",
+        True,
+    ),
+    (
+        "SAST-BIND-ALL",
+        "LOW",
+        "A05: Security Misconfiguration",
+        "Server Bind ke Semua Interface (0.0.0.0)",
+        re.compile(r"[\"']0\.0\.0\.0[\"']"),
+        "Untuk layanan lokal/internal, bind ke 127.0.0.1 agar tidak terekspos ke jaringan LAN.",
+        False,
+    ),
+]
+
+
+def _redact_snippet(line: str, redact_secret: bool) -> str:
+    s = line.strip()
+    if len(s) > 140:
+        s = s[:137] + "..."
+    if redact_secret:
+        s = re.sub(r"([A-Za-z0-9_\-]{4})[A-Za-z0-9_\-]{6,}([A-Za-z0-9_\-]{2})", r"\1***\2", s)
+        s = re.sub(r'("pin"\s*:\s*")\d+(")', r"\1***\2", s)
+    return s
+
+
+def scan_local_project_sast(target_dir: str, allowed_root: str = r"D:\Game\DAFFA_PROJECTS") -> dict[str, Any]:
+    """Offline, read-only local Static Application Security Testing (SAST) & Secret Hygiene scanner."""
+    raw = (target_dir or "").strip()
+    if not raw:
+        raise ValueError("Masukkan path folder proyek lokal di bawah D:\\Game\\DAFFA_PROJECTS.")
+
+    real_root = os.path.realpath(allowed_root)
+    candidate = raw if os.path.isabs(raw) else os.path.join(real_root, raw)
+    real_target = os.path.realpath(candidate)
+
+    try:
+        common = os.path.commonpath([real_root, real_target])
+    except ValueError as exc:
+        raise ValueError("Folder target harus berada di drive & root proyek yang diizinkan.") from exc
+
+    if common.lower() != real_root.lower():
+        raise ValueError(f"Akses ditolak: SAST Scanner dibatasi hanya untuk folder di dalam {real_root}.")
+    if not os.path.isdir(real_target):
+        raise ValueError(f"Folder tidak ditemukan: {real_target}")
+
+    t0 = time.perf_counter()
+    files_scanned = 0
+    max_files = 400
+    findings: list[dict[str, Any]] = []
+    sev_counts = {"CRITICAL": 0, "HIGH": 0, "MEDIUM": 0, "LOW": 0}
+    penalties = {"CRITICAL": 25, "HIGH": 12, "MEDIUM": 5, "LOW": 2}
+
+    for cur_dir, dirnames, filenames in os.walk(real_target):
+        dirnames[:] = [d for d in dirnames if d not in _SAST_SKIP_DIRS and not d.startswith(".git")]
+        for fname in sorted(filenames):
+            if files_scanned >= max_files:
+                break
+            low = fname.lower()
+            if low == ".env" or low.startswith(".env.") or low.endswith((".pem", ".key", ".pfx", ".p12")):
+                continue
+            ext = os.path.splitext(low)[1]
+            if ext not in _SAST_EXTS:
+                continue
+            fpath = os.path.join(cur_dir, fname)
+            try:
+                if os.path.getsize(fpath) > 300_000:
+                    continue
+                with open(fpath, "r", encoding="utf-8", errors="ignore") as f:
+                    lines = f.readlines()
+            except OSError:
+                continue
+
+            files_scanned += 1
+            rel_path = os.path.relpath(fpath, real_target)
+            for idx, ln in enumerate(lines, start=1):
+                for rid, sev, owasp, title, rx, fix, redact in _SAST_RULES:
+                    if rx.search(ln):
+                        sev_counts[sev] += 1
+                        if len(findings) < 200:
+                            findings.append({
+                                "id": rid,
+                                "severity": sev,
+                                "owasp": owasp,
+                                "title": title,
+                                "file": rel_path.replace("\\", "/"),
+                                "line": idx,
+                                "evidence": _redact_snippet(ln, redact),
+                                "remediation": fix,
+                            })
+        if files_scanned >= max_files:
+            break
+
+    deduction = sum(sev_counts[k] * penalties[k] for k in sev_counts)
+    score = max(0, 100 - min(100, deduction))
+    grade = "A+" if score >= 95 else "A" if score >= 85 else "B" if score >= 70 else "C" if score >= 55 else "D" if score >= 40 else "F"
+    elapsed_ms = round((time.perf_counter() - t0) * 1000)
+    scanned_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    md_lines = [
+        f"# ASTRA SecPulse — Offline Local SAST Report",
+        f"- **Folder:** `{real_target}`",
+        f"- **Waktu:** {scanned_at} ({elapsed_ms} ms) | **File Dipindai:** {files_scanned}",
+        f"- **Skor DevSecOps:** **{score}/100 ({grade})** | Critical: {sev_counts['CRITICAL']}, High: {sev_counts['HIGH']}, Medium: {sev_counts['MEDIUM']}, Low: {sev_counts['LOW']}",
+        "",
+        "## Daftar Temuan Statis",
+    ]
+    if not findings:
+        md_lines.append("- Bersih: tidak ditemukan anti-pattern statis pada aturan aktif.")
+    else:
+        for fnd in findings[:80]:
+            md_lines.append(f"- **[{fnd['severity']}] {fnd['id']} — {fnd['title']}** (`{fnd['file']}:{fnd['line']}` | {fnd['owasp']})")
+            md_lines.append(f"  - Bukti: `{fnd['evidence']}`")
+            md_lines.append(f"  - Perbaikan: {fnd['remediation']}")
+
+    return {
+        "target_dir": real_target,
+        "files_scanned": files_scanned,
+        "total_findings": sum(sev_counts.values()),
+        "severity_counts": sev_counts,
+        "score": score,
+        "grade": grade,
+        "elapsed_ms": elapsed_ms,
+        "findings": findings,
+        "report_markdown": "\n".join(md_lines),
+        "scanned_at": scanned_at,
     }
